@@ -1,0 +1,71 @@
+# Rider / JetBrains IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+
+# Build results
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+# Visual Studio / .NET
+.vs/
+*.user
+*.rsuser
+*.suo
+*.sln.docstates
+*.userosscache
+*.sln
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# NuGet
+*.nupkg
+*.snupkg
+**/[Pp]ackages/*
+!**/[Pp]ackages/build/
+*.nuget.props
+*.nuget.targets
+nuget.exe
+
+# Test results
+TestResults/
+*.trx
+*.coverage
+coverage*.xml
+coverage*.json
+.opencover/
+
+# OS files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# User-specific files
+*.tmp
+*.temp
+*.log
+*.swp
+*~
+
+# Code analysis / documentation
+*.cache
+*.docstates
+Generated_Code/
+StyleCopReport.xml
