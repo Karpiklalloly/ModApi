@@ -1,0 +1,170 @@
+using System.Collections.Frozen;
+using System.Collections.Immutable;
+using System.Text;
+using ModApi.Core.Services;
+
+namespace ModApi.Core;
+
+public sealed partial class ModSession : IDisposable
+{
+    private Dictionary<string, IScriptRuntime> _instances = new();
+    private readonly ReaderWriterLockSlim _barrier = new();
+    private readonly ExecutionSide _side;
+    private readonly IReadOnlyList<ResolvedMod> _selection;
+    private readonly Dictionary<string, IScriptLoader> _backends;
+    private readonly Dictionary<string, ScriptService> _services;
+    private readonly Func<string, string?>? _assetKind;
+    private bool _disposed;
+    public FrozenDictionary<string, ScriptSystem> Systems { get; private set; } = FrozenDictionary<string, ScriptSystem>.Empty;
+    public IEnumerable<ScriptComponent> Components => _instances.Values.SelectMany(runtime => runtime.Components);
+    private ModSession(ExecutionSide side, IReadOnlyList<ResolvedMod> selection, Dictionary<string, IScriptLoader> backends,
+        IEnumerable<ScriptService>? services, Func<string, string?>? assetKind)
+    {
+        _side = side;
+        _selection = selection;
+        _backends = backends;
+        _services = (services ?? []).ToDictionary(s => s.Name, StringComparer.Ordinal);
+        _assetKind = assetKind;
+    }
+
+    public static async ValueTask<ModSession> PrepareAsync(ModCatalog catalog, ExecutionSide side,
+        IEnumerable<string> roots, IEnumerable<IScriptLoader> loaders,
+        Func<ModDefinition, ExecutionSide, bool>? contentAvailable = null,
+        IReadOnlySet<string>? disabled = null, CancellationToken cancellationToken = default,
+        IEnumerable<ScriptService>? services = null, Func<string, string?>? assetKind = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var backends = loaders.ToDictionary(l => l.Language, StringComparer.Ordinal);
+        var scripts = new List<(string Id, IScriptLoader Loader, ImmutableArray<ScriptSource> Entries)>();
+        var selection = catalog.Resolve(side, roots, contentAvailable, disabled);
+        foreach (var resolved in selection)
+        {
+            var mod = resolved.Definition;
+            var meta = mod.MetaData;
+            if (meta.EntryPoints?.For(side).Any() != true) continue;
+            if (!backends.TryGetValue(meta.Language!, out var loader))
+                throw new InvalidDataException($"{side}: {meta.Id}: missing backend for {meta.Language}.");
+            var entries = ImmutableArray.CreateBuilder<ScriptSource>();
+            foreach (var path in meta.EntryPoints.For(side))
+            {
+                var file = Path.Combine(mod.DirectoryPath, path);
+                var text = await File.ReadAllTextAsync(file, new UTF8Encoding(false, true), cancellationToken);
+                entries.Add(new ScriptSource(path, text));
+            }
+            scripts.Add((meta.Id, loader, entries.ToImmutable()));
+        }
+
+        var session = new ModSession(side, selection, backends, services, assetKind);
+        try
+        {
+            foreach (var (id, loader, entries) in scripts)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var runtime = await loader.PrepareAsync(id, side, entries, cancellationToken);
+                session._instances.Add(id, runtime);
+            }
+            session.Systems = session.ValidateBindings(session._instances);
+            cancellationToken.ThrowIfCancellationRequested();
+            return session;
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+    }
+
+    private FrozenDictionary<string, ScriptSystem> ValidateBindings(Dictionary<string, IScriptRuntime> instances)
+    {
+        var systems = new Dictionary<string, ScriptSystem>();
+        var schemas = instances.Values.SelectMany(r => r.Components).ToDictionary(c => c.Id, StringComparer.Ordinal);
+        foreach (var schema in schemas.Values)
+            if (schema.Fields.IsEmpty || schema.Fields.Keys.Any(FieldType.InvalidName))
+                throw new InvalidDataException($"Invalid fields in {schema.Id}.");
+        foreach (var resolved in _selection)
+        {
+            var owner = resolved.Definition.MetaData.Id;
+            if (!instances.TryGetValue(owner, out var runtime)) continue;
+            if (ReferenceEquals(instances, _instances) || !ReferenceEquals(_instances[owner], runtime))
+                runtime.Bindings.Bind(resolved, _side, runtime.Systems, _services, _assetKind);
+            foreach (var system in runtime.Systems)
+            {
+                systems.Add($"{owner}:{system.Name}", system);
+                foreach (var target in system.After)
+                {
+                    var source = target.Split(':', 2)[0];
+                    if (source != owner && !resolved.DirectDependencies.Contains(source))
+                        throw new InvalidDataException($"{owner}:{system.Name}: missing dependency for after {target}.");
+                }
+                foreach (var query in system.Queries)
+                {
+                    var seen = new HashSet<string>();
+                    foreach (var id in query.Columns.Select(c => c.Id).Concat(query.With).Concat(query.Without))
+                    {
+                        if (!seen.Add(id)) throw new InvalidDataException($"{owner}:{system.Name}: duplicate {id}");
+                        Check(id, false);
+                    }
+                }
+                foreach (var id in system.Structural) Check(id, false);
+                foreach (var id in system.Events.Concat(system.Emit)) Check(id, true);
+
+                void Check(string id, bool isEvent)
+                {
+                    if (!schemas.TryGetValue(id, out var schema))
+                    {
+                        if (isEvent) throw new InvalidDataException($"{owner}:{system.Name}: unknown event {id}");
+                        return; // Native component IDs are resolved by the host.
+                    }
+                    var source = id[..id.IndexOf(':')];
+                    if (source != owner && !resolved.DirectDependencies.Contains(source))
+                        throw new InvalidDataException($"{owner}:{system.Name}: missing direct dependency on {source} for {id}");
+                    if (schema.IsEvent != isEvent) throw new InvalidDataException($"{owner}:{system.Name}: wrong schema kind for {id}");
+                }
+            }
+        }
+        ValidateOrder(systems);
+        return systems.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    public void Execute(string systemId, double dt, IEcsCall? ecs = null)
+    {
+        _barrier.EnterWriteLock();
+        try { Invoke(systemId, dt, ecs); }
+        finally { _barrier.ExitWriteLock(); }
+    }
+
+    // Only for a host scheduler enforcing component, service and structural conflicts.
+    // The host must also exclude graph replacement for the entire scheduler tick.
+    public void ExecuteScheduled(FrozenDictionary<string, ScriptSystem> revision, string systemId, double dt, IEcsCall ecs)
+    {
+        _barrier.EnterReadLock();
+        try
+        {
+            if (!ReferenceEquals(revision, Systems)) throw new InvalidOperationException("Inactive scheduler revision.");
+            Invoke(systemId, dt, ecs);
+        }
+        finally { _barrier.ExitReadLock(); }
+    }
+
+    private void Invoke(string systemId, double dt, IEcsCall? ecs)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var system = Systems[systemId];
+        var runtime = _instances[systemId[..systemId.IndexOf(':')]];
+        lock (runtime) runtime.Execute(system.Name, dt, ecs);
+    }
+
+    public void Dispose()
+    {
+        _barrier.EnterWriteLock();
+        try
+        {
+            if (_disposed) return;
+            _disposed = true;
+            var errors = Release(_instances.Values.Reverse());
+            _instances.Clear();
+            if (errors != null) throw errors;
+        }
+        finally { _barrier.ExitWriteLock(); }
+    }
+}

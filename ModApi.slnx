@@ -1,3 +1,7 @@
 <Solution>
-  <Project Path="ModApi/ModApi.csproj" />
+  <Project Path="ModApi.Core\ModApi.Core.csproj" />
+  <Project Path="ModApi.Tests/ModApi.Tests.csproj" />
+  <Project Path="ModApi.Lua/ModApi.Lua.csproj" />
+  <Project Path="ModApi.JavaScript/ModApi.JavaScript.csproj" />
+  <Project Path="ModApi.SourceGenerator/ModApi.SourceGenerator.csproj" />
 </Solution>

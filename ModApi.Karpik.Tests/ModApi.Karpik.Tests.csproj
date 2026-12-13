@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <DefineConstants Condition="'$(ServerOnly)' == 'true'">$(DefineConstants);SERVER_ONLY</DefineConstants>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <KarpikRoot Condition="'$(KarpikRoot)' == ''">$(HOME)/git/Karpik.Engine</KarpikRoot>
+    <EngineBin>$(KarpikRoot)/Modules/Shared/Modding/Modding.Core/bin/Release/net10.0</EngineBin>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ModApi.Lua/ModApi.Lua.csproj" />
+    <ProjectReference Condition="'$(ServerOnly)' != 'true'" Include="../ModApi.JavaScript/ModApi.JavaScript.csproj" />
+    <Reference Include="$(EngineBin)/Modding.Core.dll;$(EngineBin)/Karpik.Engine.Core.dll;$(EngineBin)/DragonECS.dll;$(EngineBin)/System.Composition.AttributedModel.dll" />
+    <ProjectReference Include="../ModApi.SourceGenerator/ModApi.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <Reference Condition="'$(ServerOnly)' != 'true'" Include="$(EngineBin)/Karpik.Content.Core.dll;$(EngineBin)/Karpik.Content.Runtime.dll;$(EngineBin)/Autofac.dll" />
+    <Analyzer Include="$(KarpikRoot)/src/Karpik.Engine.Core.Codegen/bin/Release/netstandard2.0/Karpik.Engine.Core.Codegen.dll" />
+    <None Update="Mods/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <None Condition="'$(ServerOnly)' != 'true'" Update="ReloadMods/**/*;BenchMods/**/*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

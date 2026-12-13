@@ -1,0 +1,1 @@
+{"id":"fire","version":"1.0.0","apiVersion":1,"language":"lua","entryPoints":{"shared":"scripts/shared/main.lua"}}

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ModApi.Core/ModApi.Core.csproj" />
+    <ProjectReference Include="../ModApi.SourceGenerator/ModApi.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../ModApi.Lua/ModApi.Lua.csproj" />
+    <ProjectReference Include="../ModApi.JavaScript/ModApi.JavaScript.csproj" />
+  </ItemGroup>
+  <Target Name="CheckCatalog" BeforeTargets="VSTest" DependsOnTargets="Build">
+    <Exec Command="dotnet &quot;$(TargetPath)&quot;" />
+  </Target>
+</Project>

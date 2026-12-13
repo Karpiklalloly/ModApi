@@ -1,0 +1,1 @@
+{"id":"fire.fx","version":"1.0.0","apiVersion":1,"language":"javascript","entryPoints":{"client":"scripts/client/main.js"},"dependencies":{"client":[{"id":"fire"},{"id":"fire.media"}]}}
