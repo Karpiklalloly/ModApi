@@ -56,6 +56,7 @@ public sealed class LuaBackend : IScriptLoader
         public IReadOnlyList<ScriptComponent> Components => _components.AsReadOnly();
 
         private LuaTable? _state;
+        private LuaCursor? _current;
         public ServiceValue CaptureState() => _state == null ? ServiceValue.Null : _types.Copy(_state);
 
         public Runtime(string modId, ServiceValue saved)
@@ -107,6 +108,8 @@ public sealed class LuaBackend : IScriptLoader
             var lookup = new LuaFunction((ctx, _) => new(ctx.Return(ctx.GetArgument<string>(0))));
             _vm.Environment["ecs"] = new LuaTable
             {
+                ["copy"] = new LuaFunction((ctx, _) => new(ctx.Return(
+                    (_current ?? throw new InvalidOperationException("Expired ECS context.")).Copy(ctx.GetArgument<LuaTable>(0))))),
                 ["getComponent"] = lookup,
                 ["getEvent"] = lookup,
                 ["component"] = Declare(false),
@@ -210,12 +213,15 @@ public sealed class LuaBackend : IScriptLoader
             }
             try
             {
+                _current = cursor;
                 var result = _vm.CallAsync(callback, [context]);
                 if (!result.IsCompleted) throw new InvalidOperationException("A system cannot suspend.");
                 result.GetAwaiter().GetResult();
+                cursor?.Finish();
             }
             finally
             {
+                _current = null;
                 active = false;
                 cursor?.Close();
             }

@@ -17,6 +17,11 @@ ecs.system('Copy', {
             links.damage.kind = Kind.Fire
             links.damage.critical = true
             links.damage.serial = types.int64('9007199254740993')
+            local saved = ecs.copy(links)
+            saved.damage.critical = false
+            links.damage.serial = saved.damage.serial
+            links.target = saved.target
+            links.icon = saved.icon
         end
     end
 })

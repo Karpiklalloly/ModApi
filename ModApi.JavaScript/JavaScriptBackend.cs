@@ -51,9 +51,10 @@ public sealed class JavaScriptBackend : IScriptLoader
         {
             private IEcsCursor? _cursor = cursor;
             public IEcsCursor Cursor => _cursor ?? throw new InvalidOperationException("Expired row.");
-            public void Close() => _cursor = null;
+            public void Close() { _cursor = null; Blocks = null; }
             public ScriptQuery? Query { get; } = query;
             public int Step;
+            public EcsBatch? Blocks;
         }
 
         private sealed class Entity(Engine engine, Row row, int step, int id) : Jint.Native.Object.ObjectInstance(engine)
@@ -84,11 +85,11 @@ public sealed class JavaScriptBackend : IScriptLoader
                 if (readOnly) throw new InvalidOperationException("Readonly column.");
                 string path = prefix + Name(property);
                 var field = runtime.FromScript(value);
-                cursor.Type(column, path).Validate(field);
                 cursor.Write(column, path, field);
                 return true;
             }
 
+            public JsValue Snapshot() => runtime.ToScript(Current.Copy(column, prefix));
             public ServiceValue Copy(ServiceType type) => CopyView(Current, column, prefix, type);
         }
         private readonly List<Row> _rows = [];
@@ -149,7 +150,27 @@ public sealed class JavaScriptBackend : IScriptLoader
                 {
                     Call().Emit(a[0].AsString(), Fields(a[1]));
                     return JsValue.Undefined;
-                })]);
+                }),
+                Fn("copy", a => a.Length == 1 && a[0] is View view ? view.Snapshot() : throw new InvalidDataException("Expected a component view.")),
+                Fn("nextBlock", a => NextBlock(_rows[(int)a[0].AsNumber()]))]);
+        }
+
+        private JsValue NextBlock(Row row)
+        {
+            var batch = row.Blocks ??= row.Cursor.Batch();
+            if (batch.Next() is not { } fields) return JsValue.Null;
+            var columns = new JsValue[row.Query!.Columns.Length];
+            for (int i = 0; i < columns.Length; i++) columns[i] = Record();
+            var readers = new Func<double[]>[fields.Length];
+            for (int i = 0; i < fields.Length; i++)
+            {
+                var field = fields[i];
+                var array = _engine.Intrinsics.Float64Array.Construct(field.Values);
+                columns[field.Column].AsObject().CreateDataProperty(field.Name, array);
+                readers[i] = () => array.AsFloat64Array();
+            }
+            batch.Stage(readers);
+            return new JsArray(_engine, columns);
         }
 
         private JsObject Iterator(JsValue begin)
@@ -445,7 +466,11 @@ public sealed class JavaScriptBackend : IScriptLoader
             if (_activeServices != null) throw new InvalidOperationException("Reentrant system execution.");
             _activeServices = Services(_systems[system]);
             _ecs = ecs;
-            try { _engine.Call(_run, [system, dt, _activeServices]); }
+            try
+            {
+                _engine.Call(_run, [system, dt, _activeServices]);
+                foreach (var row in _rows) row.Blocks?.Finish();
+            }
             finally
             {
                 _activeServices = null;

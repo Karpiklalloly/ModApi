@@ -195,6 +195,103 @@ internal sealed class KarpikSystem : ISystemUpdate, IEcsCall
             }
         }
 
+        public ServiceValue Copy(int column, string prefix)
+        {
+            if (!_valid) throw new InvalidOperationException("Expired row.");
+            var fields = new Dictionary<string, ServiceValue>(StringComparer.Ordinal);
+            foreach (var descriptor in columns[column].Fields.Span)
+            {
+                if (!descriptor.Name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                var name = descriptor.Name[prefix.Length..];
+                int dot = name.IndexOf('.');
+                if (dot < 0) fields.Add(name, ServiceValue.From(Read(column, descriptor.Name)));
+                else if (!fields.ContainsKey(name[..dot])) fields.Add(name[..dot], Copy(column, prefix + name[..(dot + 1)]));
+            }
+            return ServiceValue.From(fields);
+        }
+
+        private Binding[]? _plan;
+        private int[]? _ids;
+        private BatchField[]? _full;
+
+        public EcsBatch Batch()
+        {
+            if (eventOnly || columns.Length == 0) throw new InvalidOperationException("Batch requires component columns.");
+            if (_plan == null)
+            {
+                var plan = new List<Binding>();
+                var layout = new List<BatchField>();
+                for (int c = 0; c < columns.Length; c++)
+                {
+                    foreach (var field in columns[c].Fields.Span)
+                    {
+                        var b = Bind(c, field.Name);
+                        if (field.Name.Contains('.') || b.Type.Kind is not (FieldKind.F32 or FieldKind.F64 or FieldKind.I32))
+                            throw new NotSupportedException($"Batch requires flat i32/f32/f64 fields: {field.Name}");
+                        plan.Add(b);
+                        layout.Add(new(c, field.Name, new double[1024]));
+                    }
+                }
+                _ids = new int[1024];
+                _full = layout.ToArray();
+                _plan = plan.ToArray();
+            }
+            var ids = _ids!;
+            var planFields = _plan;
+            BatchField[] block = _full!;
+            int count = 0;
+            BatchField[]? NextBlock()
+            {
+                count = 0;
+                while (count < ids.Length && Next(out int id)) ids[count++] = id;
+                if (count == 0) return null;
+                if (count < ids.Length) block = Array.ConvertAll(_full!, f => f with { Values = new double[count] });
+                for (int i = 0; i < block.Length; i++)
+                    for (int j = 0; j < count; j++) block[i].Values[j] = ReadNumber(planFields[i], ids[j]);
+                return block;
+            }
+            void Commit(double[][] values)
+            {
+                for (int i = 0; i < block.Length; i++)
+                {
+                    var b = planFields[i];
+                    if (values[i].Length != count) throw new InvalidDataException("Invalid batch length.");
+                    for (int j = 0; j < count; j++)
+                    {
+                        double original = block[i].Values[j];
+                        if (values[i][j] == original) continue;
+                        if (columns[block[i].Column].Readonly || !b.Field!.CanWrite) throw new InvalidOperationException("Readonly column.");
+                        b.Type.Validate(FieldValue.FromNumber(values[i][j]));
+                        if (ReadNumber(b, ids[j]) != original) throw new InvalidOperationException("Conflicting batch write.");
+                    }
+                }
+                for (int i = 0; i < block.Length; i++)
+                {
+                    var b = planFields[i];
+                    for (int j = 0; j < count; j++)
+                    {
+                        double n = values[i][j];
+                        if (n == block[i].Values[j]) continue;
+                        switch (b.Type.Kind)
+                        {
+                            case FieldKind.F32: b.Field!.F32.Write(ids[j], (float)n); break;
+                            case FieldKind.F64: b.Field!.F64.Write(ids[j], n); break;
+                            case FieldKind.I32: b.Field!.I32.Write(ids[j], (int)n); break;
+                        }
+                    }
+                }
+            }
+            return new EcsBatch(NextBlock, Commit);
+        }
+
+        private static double ReadNumber(Binding b, int id) => b.Type.Kind switch
+        {
+            FieldKind.F32 => b.Field!.F32.Read(id),
+            FieldKind.F64 => b.Field!.F64.Read(id),
+            FieldKind.I32 => b.Field!.I32.Read(id),
+            _ => throw new NotSupportedException()
+        };
+
         private PreparedComponentHandle Target(int entity, string component)
         {
             if (!_valid || eventOnly || entity != _entity) throw new InvalidOperationException("Wrong entity.");

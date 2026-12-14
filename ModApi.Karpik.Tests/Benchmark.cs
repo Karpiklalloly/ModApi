@@ -11,7 +11,7 @@ public struct BurnRate : IEcsComponent { public double rate; }
 
 internal static class Benchmark
 {
-    private const int Warmup = 20, Samples = 101;
+    private const int Warmup = 20;
     private const double Dt = 0.25;
 
 #if USE_V8
@@ -45,7 +45,7 @@ internal static class Benchmark
     }
 #endif
 
-    public static void Run(bool fullTick = false)
+    public static void Run(bool fullTick = false, bool large = false)
     {
 #if DEBUG
         throw new InvalidOperationException("Run --bench with -c Release.");
@@ -58,7 +58,14 @@ internal static class Benchmark
             finally { tickWorld.Destroy(); }
             return;
         }
-        Console.WriteLine($"Health.current -= 8 * dt (variable: 16 for odd HP; pair: BurnRate.rate); dt={Dt}; synchronous ticks, warmup={Warmup}, samples={Samples}, .NET {Environment.Version}");
+        if (large)
+        {
+            var world = new EcsDefaultWorld();
+            try { Compare(catalog, world, 100_000); }
+            finally { world.Destroy(); }
+            return;
+        }
+        Console.WriteLine($"Health.current -= 8 * dt (variable: 16 for odd HP; pair: BurnRate.rate); dt={Dt}; synchronous ticks, warmup={Warmup}, samples=101, .NET {Environment.Version}");
         Console.WriteLine($"JS backend: {typeof(JavaScriptBackend).FullName}");
         Console.WriteLine("rows runtime median_ms p95_ms mean_managed_bytes_per_tick (current thread)");
         foreach (int count in new[] { 1_000, 10_000 })
@@ -72,6 +79,8 @@ internal static class Benchmark
 
     private static void Compare(ModCatalog catalog, EcsDefaultWorld world, int count, bool fullTick = false)
     {
+        int warmup = count == 100_000 ? 3 : Warmup;
+        int iterations = count == 100_000 ? 11 : 101;
         using var session = ModSession.PrepareAsync(catalog, ExecutionSide.Client, ["benchlua", "benchjs"],
             [new LuaBackend(), new JavaScriptBackend()]).AsTask().GetAwaiter().GetResult();
         var clr = new ClrComponentBindings([new Provider()]);
@@ -147,11 +156,29 @@ internal static class Benchmark
             try { check.Update(); throw new Exception($"{name} write accepted"); }
             catch (Exception ex) when (ex.ToString().Contains(reason, StringComparison.Ordinal)) { }
         }
-        Measure("C#", Native);
-        Measure("Lua", lua.Update);
-        Measure("JS", js.Update);
-        Measure("JS-variable", new KarpikSystem(session, "benchjs:Variable", preparer, fields, Dt).Update, variableDamage: true);
+        foreach (var (id, reason) in new[] { ("benchlua:ReadonlyBlock", "Readonly column"), ("benchjs:InvalidBlock", "finite number"), ("benchjs:AbortBlock", "Abort block") })
+        {
+            var check = new KarpikSystem(session, id, preparer, fields, Dt);
+            try { check.Update(); throw new Exception($"{id} accepted"); }
+            catch (Exception ex) when (ex.ToString().Contains(reason, StringComparison.Ordinal)) { }
+        }
+        new KarpikSystem(session, "benchjs:Detached", preparer, fields, Dt).Update();
+        new KarpikSystem(session, "benchjs:EarlyBlock", preparer, fields, Dt).Update();
+        int changed = ids.Single(id => pool.Get(id).current == -1);
+        pool.Get(changed).current = 1000 + Array.IndexOf(ids, changed);
+        if (count < 100_000)
+        {
+            Measure("C#", Native);
+            Measure("Lua", lua.Update);
+            Measure("JS", js.Update);
+            Measure("JS-variable", new KarpikSystem(session, "benchjs:Variable", preparer, fields, Dt).Update, variableDamage: true);
+        }
+        else Console.WriteLine($"{typeof(JavaScriptBackend).FullName}, warmup={warmup}, samples={iterations}, rows runtime median_ms p95_ms mean_managed_bytes");
         Measure("JS-pair", new KarpikSystem(session, "benchjs:Pair", preparer, fields, Dt).Update, variableDamage: true);
+
+        Measure("Lua-pair", new KarpikSystem(session, "benchlua:Pair", preparer, fields, Dt).Update, variableDamage: true);
+        Measure("Lua-batch", new KarpikSystem(session, "benchlua:Blocks", preparer, fields, Dt).Update, variableDamage: true);
+        Measure("JS-batch", new KarpikSystem(session, "benchjs:Blocks", preparer, fields, Dt).Update, variableDamage: true);
 
         void Native()
         {
@@ -183,22 +210,22 @@ internal static class Benchmark
                 }
             }
 
-            var elapsed = new long[Samples];
-            for (int i = 0; i < Warmup; i++) tick();
-            VerifyAndReset(Warmup);
+            var elapsed = new long[iterations];
+            for (int i = 0; i < warmup; i++) tick();
+            VerifyAndReset(warmup);
             long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < Samples; i++)
+            for (int i = 0; i < iterations; i++)
             {
                 long start = Stopwatch.GetTimestamp();
                 tick();
                 elapsed[i] = Stopwatch.GetTimestamp() - start;
             }
-            double bytes = (GC.GetAllocatedBytesForCurrentThread() - before) / (double)Samples;
-            VerifyAndReset(Samples);
+            double bytes = (GC.GetAllocatedBytesForCurrentThread() - before) / (double)iterations;
+            VerifyAndReset(iterations);
             Array.Sort(elapsed);
             double ms = 1000d / Stopwatch.Frequency;
-            double median = elapsed[Samples / 2] * ms;
-            double p95 = elapsed[(int)Math.Ceiling(Samples * 0.95) - 1] * ms;
+            double median = elapsed[iterations / 2] * ms;
+            double p95 = elapsed[(int)Math.Ceiling(iterations * 0.95) - 1] * ms;
             Console.WriteLine(FormattableString.Invariant($"{count} {name} {median:F4} {p95:F4} {bytes:F1}"));
         }
     }

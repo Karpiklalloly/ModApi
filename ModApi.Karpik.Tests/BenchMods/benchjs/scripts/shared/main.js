@@ -53,10 +53,64 @@ ecs.system('Variable', {
     }
 });
 
+const pair = { targets: { read: ['game:BurnRate'], write: ['game:Health'] } };
 ecs.system('Pair', {
-    phase: 'FixedUpdate', queries: { targets: { read: ['game:BurnRate'], write: ['game:Health'] } },
+    phase: 'FixedUpdate', queries: pair,
     execute(ctx) {
         const dt = ctx.dt;
         for (const [, fire, hp] of ctx.query('targets')) hp.current -= fire.rate * dt;
+    }
+});
+
+ecs.system('Blocks', {
+    phase: 'FixedUpdate', queries: pair,
+    execute(ctx) {
+        const dt = ctx.dt;
+        for (const [fire, hp] of ctx.batch('targets')) {
+            const rate = fire.rate, current = hp.current;
+            for (let i = 0; i < current.length; i++) current[i] -= rate[i] * dt;
+        }
+    }
+});
+
+ecs.system('InvalidBlock', {
+    phase: 'FixedUpdate', queries: pair,
+    execute(ctx) {
+        for (const [, hp] of ctx.batch('targets')) {
+            hp.current[0] = 0;
+            hp.current[1] = NaN;
+        }
+    }
+});
+
+ecs.system('Detached', {
+    phase: 'FixedUpdate', queries: pair,
+    execute(ctx) {
+        let previous;
+        for (const [, hp] of ctx.batch('targets')) {
+            if (previous) previous[0] = NaN;
+            previous = hp.current;
+        }
+        previous[0] = NaN;
+    }
+});
+
+ecs.system('AbortBlock', {
+    phase: 'FixedUpdate', queries: pair,
+    execute(ctx) {
+        for (const [, hp] of ctx.batch('targets')) {
+            hp.current[0] = 0;
+            throw Error('Abort block');
+        }
+    }
+});
+
+ecs.system('EarlyBlock', {
+    phase: 'FixedUpdate', queries: pair,
+    execute(ctx) {
+        for (const [, hp] of ctx.batch('targets')) {
+            hp.current[0] = -1;
+            return;
+        }
     }
 });

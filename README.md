@@ -116,7 +116,33 @@ ecs.system('Pair', {
 });
 ```
 
+`query` writes immediately. Use `ecs.copy(hp)` on a live row to keep a detached copy, including nested structures. Entity and asset references still refer to the original objects.
+
+For bulk updates, use `batch` instead of `query` on the same declaration. Blocks contain up to 1,024 rows, `read` then `write` columns, without entity handles. The Karpik adapter supports flat `i32`, `f32` and `f64` fields.
+
+```js
+for (const [fire, hp] of ctx.batch('targets')) {
+    for (let i = 0; i < hp.current.length; i++) hp.current[i] -= fire.rate[i] * ctx.dt;
+}
+```
+
+```lua
+for fire, hp in ctx:batch('targets') do
+    for i = 1, #hp.current do hp.current[i] = hp.current[i] - fire.rate[i] * ctx.dt end
+end
+```
+
+Edit the array elements, not the array bindings. Advancing commits the previous block. After `break` or `return`, pending blocks commit on successful system exit. System failure discards pending blocks. Readonly changes, invalid numbers or conflicting ECS writes reject the entire affected block. Earlier commits stand. Retained arrays are detached after commit.
+
 ## Performance
+
+Median milliseconds per pass over `BurnRate` and `Health`. Use `--bench` for 10,000 entities and `--bench-large` for 100,000 (3 warm-up ticks and 11 measured ticks instead of 20 and 101).
+
+| Backend | 10,000: query | 10,000: batch | 100,000: query | 100,000: batch |
+|---|---:|---:|---:|---:|
+| Lua | 10.55 | 2.38 | 103.76 | 24.61 |
+| Jint | 22.40 | 14.16 | 199.33 | 147.79 |
+| V8 | 221.59 | 2.54 | 2,215.00 | 21.96 |
 
 Linux x64, Ryzen 5 4600H, .NET 10 Release, tiered compilation disabled, 20 warm-up ticks and 101 measured ticks. The [benchmark](ModApi.Karpik.Tests/Benchmark.cs) checks every entity. Timings exclude VM startup and scheduling; they are not frame times. In a separate idle-memory test, 16 prepared V8 isolates reported 28 MiB of physical heap in total, not total process memory. [Measurements and limitations](PLAN.md) · [Runtime notes](RUNTIMES.md) (Russian).
 

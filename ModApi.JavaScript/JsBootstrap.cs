@@ -3,7 +3,7 @@ namespace ModApi.JavaScript;
 internal static class JsBootstrap
 {
     internal const string Source = """
-        (prefix, component, system, type, asset, revoke, state, open, iterator, add, remove, emit) => {
+        (prefix, component, system, type, asset, revoke, state, open, iterator, add, remove, emit, copy, nextBlock) => {
             'use strict';
             const systems = { __proto__: null };
             const { freeze, hasOwn } = Object;
@@ -49,7 +49,7 @@ internal static class JsBootstrap
                 return state(defaults);
             }});
             globalThis.ecs = Object.freeze({
-                component: declare(false), event: declare(true), getComponent: id, getEvent: id,
+                component: declare(false), event: declare(true), getComponent: id, getEvent: id, copy,
                 system(name, spec) {
                     declaration(name);
                     const {phase, execute} = spec;
@@ -90,6 +90,22 @@ internal static class JsBootstrap
                     it[Symbol.iterator] = function() { return this; };
                     return it;
                 }
+                function batch(key) {
+                    const row = begin(key, false);
+                    let done = false;
+                    return {
+                        [Symbol.iterator]() { return this; },
+                        next() {
+                            live();
+                            if (done) return {done};
+                            done = true;
+                            const value = nextBlock(row);
+                            done = value == null;
+                            return {done, value};
+                        },
+                        return() { done = true; return {done}; }
+                    };
+                }
                 function change(fn, handle, type, fields) {
                     live();
                     check(structural.includes(type), 'Invalid structural command');
@@ -106,7 +122,7 @@ internal static class JsBootstrap
                 };
                 let result;
                 try {
-                    result = execute({ dt, query: k => rows(k,false), events: k => rows(k,true), commands, services });
+                    result = execute({ dt, batch, query: k => rows(k,false), events: k => rows(k,true), commands, services });
                 } finally { active = false; revoke(); }
                 check(!result?.then, 'Systems cannot suspend');
             };

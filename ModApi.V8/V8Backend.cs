@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Numerics;
 using Microsoft.ClearScript;
 using Microsoft.ClearScript.V8;
+using Microsoft.ClearScript.JavaScript;
 using ModApi.Core;
 using ModApi.Core.Services;
 using ModApi.JavaScript;
@@ -44,7 +45,7 @@ public sealed class V8Backend : IScriptLoader
         (host, id, install) => {
             'use strict';
             const {freeze, create, getPrototypeOf, getOwnPropertyDescriptor, hasOwn} = Object;
-            const {ownKeys} = Reflect, {isArray} = Array, View = Proxy;
+            const {ownKeys} = Reflect, {isArray} = Array, View = Proxy, Buffer = Float64Array;
             const arrayProto = Array.prototype, objectProto = Object.prototype, Error = globalThis.Error;
             const SetType = Set, seenHas = Function.call.bind(Set.prototype.has), seenAdd = Function.call.bind(Set.prototype.add);
             function privateMap() {
@@ -129,7 +130,7 @@ public sealed class V8Backend : IScriptLoader
                             },
                             set(_, field, value) { host.write(index, col, path(field), value); return true; }
                         });
-                        views.set(obj,true);
+                        views.set(obj, () => { check(); return host.copy(index, col, prefix); });
                         return obj;
                     }
                     try {
@@ -163,9 +164,11 @@ public sealed class V8Backend : IScriptLoader
                     const q = evt ? null : systems[name].find(q => q.name === key);
                     return {index:host.open(key,evt),columns:evt ? null : q.read.length+q.write.length};
                 },
-                rows, change, change, (name,data) => host.emit(name,data));
+                rows, change, change, (name,data) => host.emit(name,data),
+                obj => { if (!views.has(obj)) throw Error('Expected a component view'); return views.get(obj)(); },
+                row => host.nextBlock(row.index));
             return {
-                inspect, validateState, record:()=>create(null), array:()=>[],
+                inspect, validateState, record:()=>create(null), array:()=>[], buffer:n=>new Buffer(n),
                 box(value) { const obj=freeze(create(null)); refs.set(obj,value); return obj; },
                 unbox:obj=>refs.get(obj),
                 bind(group,name,i) {
@@ -223,6 +226,8 @@ public sealed class V8Backend : IScriptLoader
                 if (initial.Kind != ServiceKind.Struct) throw new InvalidDataException("Expected a state record.");
                 return _state = restored.IsNull ? defaults : (ScriptObject)ToJs(restored.MergeDefaults(initial))!;
             });
+            host["copy"] = (Func<int, int, string, object?>)((i, col, prefix) => ToJs(_rows[i].Cursor.Copy(col, prefix)));
+            host["nextBlock"] = (Func<int, object?>)NextBlock;
             host["open"] = (Func<string, bool, int>)Open;
             host["next"] = (Func<int, bool>)(i =>
             {
@@ -240,7 +245,6 @@ public sealed class V8Backend : IScriptLoader
                 var (cursor, query) = _rows[i];
                 if (query == null || query.Columns[col].ReadOnly) throw new InvalidOperationException("Readonly column.");
                 var value = Scalar(raw);
-                cursor.Type(col, field).Validate(value);
                 cursor.Write(col, field, value);
             });
             host["change"] = (Action<int, string, object>)((i, name, data) =>
@@ -253,6 +257,41 @@ public sealed class V8Backend : IScriptLoader
             host["service"] = (Func<int, ScriptObject, object?>)Service;
             _api = (ScriptObject)((ScriptObject)_vm.Evaluate(Bridge)).Invoke(false, host, id, _vm.Evaluate(JsBootstrap.Source));
             _restoring = !restored.IsNull;
+        }
+
+        private readonly Dictionary<int, EcsBatch> _blocks = new();
+        private readonly Dictionary<int, List<ScriptObject>> _blockHandles = new();
+        private object? NextBlock(int index)
+        {
+            var (cursor, query) = _rows[index];
+            if (!_blocks.TryGetValue(index, out var batch)) _blocks.Add(index, batch = cursor.Batch());
+            if (!_blockHandles.TryGetValue(index, out var handles)) _blockHandles.Add(index, handles = []);
+            BatchField[]? fields;
+            try { fields = batch.Next(); }
+            finally
+            {
+                foreach (var handle in handles) handle.Dispose();
+                handles.Clear();
+            }
+            if (fields == null) return null;
+            var result = (ScriptObject)_api.InvokeMethod("array");
+            handles.Add(result);
+            var columns = new ScriptObject[query!.Columns.Length];
+            for (int i = 0; i < columns.Length; i++) result[i] = columns[i] = (ScriptObject)_api.InvokeMethod("record");
+            handles.AddRange(columns);
+            var readers = new Func<double[]>[fields.Length];
+            for (int i = 0; i < fields.Length; i++)
+            {
+                var field = fields[i];
+                var array = (ITypedArray<double>)_api.InvokeMethod("buffer", field.Values.Length);
+                handles.Add((ScriptObject)array);
+                ulong count = (ulong)field.Values.Length;
+                if (array.Write(field.Values, 0, count, 0) != count) throw new InvalidDataException("Short batch write.");
+                columns[field.Column][field.Name] = array;
+                readers[i] = () => array.ToArray();
+            }
+            batch.Stage(readers);
+            return result;
         }
 
         private bool _restoring;
@@ -416,13 +455,26 @@ public sealed class V8Backend : IScriptLoader
                 var methods = Bindings.Methods(system);
                 for (int i = 0; i < methods.Count; i++) _api.InvokeMethod("bind", methods[i].Service, methods[i].Name, i);
                 _api.InvokeMethod("run", system, dt);
+                foreach (var batch in _blocks.Values) batch.Finish();
             }
-            finally { _active = null; _ecs = null; _rows.Clear(); _entities.Clear(); }
+            finally
+            {
+                _active = null;
+                _ecs = null;
+                _rows.Clear();
+                _entities.Clear();
+                _blocks.Clear();
+                foreach (var handles in _blockHandles.Values)
+                    foreach (var handle in handles) handle.Dispose();
+                _blockHandles.Clear();
+            }
         }
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
+            _state?.Dispose();
+            _api?.Dispose();
             _vm.Dispose();
         }
     }

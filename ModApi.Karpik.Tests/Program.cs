@@ -10,6 +10,7 @@ using ModApi.JavaScript;
 using Provider = Karpik.Generated.Bindings_ModApi_002EKarpik_002ETests.GeneratedClrComponentBindingProvider;
 
 #if !SERVER_ONLY
+if (args is ["--bench-large"]) { Benchmark.Run(large: true); return; }
 if (args is ["--bench"]) { Benchmark.Run(); return; }
 if (args is ["--bench-tick"]) { Benchmark.Run(fullTick: true); return; }
 if (args is ["--bench-tick", ..]) throw new ArgumentException("--bench-tick takes no arguments.");

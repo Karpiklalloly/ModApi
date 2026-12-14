@@ -9,8 +9,11 @@ ecs.system('Copy', {
     phase: 'Presentation', queries: { links: { write: [Links] } },
     execute(ctx) {
         for (const [e, links] of ctx.query('links')) {
-            links.target = links.target;
-            links.icon = links.icon;
+            const saved = ecs.copy(links);
+            saved.damage.critical = false;
+            if (!links.damage.critical || saved.damage.serial !== 9007199254740993n) throw Error('Invalid snapshot');
+            links.target = saved.target;
+            links.icon = saved.icon;
             if (links.damage.serial !== 9007199254740993n) throw Error('Inexact value');
             links.damage.serial = -9223372036854775808n;
         }

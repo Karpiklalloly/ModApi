@@ -12,6 +12,7 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
 
     public void Bind(LuaTable context)
     {
+        context["batch"] = new LuaFunction((ctx, _) => new(ctx.Return(Open(ctx.GetArgument<string>(1), false).Batch())));
         context["query"] = new LuaFunction((ctx, _) => new(ctx.Return(Open(ctx.GetArgument<string>(1), false).Iterator())));
         context["events"] = new LuaFunction((ctx, _) => new(ctx.Return(Open(ctx.GetArgument<string>(1), true).Iterator())));
         context["commands"] = new LuaTable
@@ -59,6 +60,18 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
         throw new InvalidOperationException("Invalid structural command.");
     }
 
+    public LuaValue Copy(LuaTable table)
+    {
+        foreach (var row in _rows.Values)
+            if (row.TryCopy(table, out var snapshot)) return types.Restore(snapshot);
+        throw new InvalidOperationException("Expired row or invalid component view.");
+    }
+
+    public void Finish()
+    {
+        foreach (var row in _rows.Values) row.Blocks?.Finish();
+    }
+
     public void Close()
     {
         _call = null;
@@ -77,7 +90,55 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
         public IEcsCursor Cursor => _cursor ?? throw new InvalidOperationException("Expired row.");
 
         private readonly LuaValue[] _values = new LuaValue[(query?.Columns.Length ?? 0) + 1];
-        private readonly Dictionary<(int, string), View> _views = new();
+        private readonly View?[] _roots = new View[query?.Columns.Length ?? 1];
+        private Dictionary<(int, string), View>? _nested;
+
+        public bool TryCopy(LuaTable table, out ServiceValue snapshot)
+        {
+            for (int i = 0; i < _roots.Length; i++)
+                if (_roots[i] is { } root && ReferenceEquals(table, root.Current))
+                {
+                    snapshot = Current(root, table).Copy(i, "");
+                    return true;
+                }
+            if (_nested != null)
+                foreach (var ((column, prefix), view) in _nested)
+                    if (ReferenceEquals(table, view.Current))
+                    {
+                        snapshot = Current(view, table).Copy(column, prefix);
+                        return true;
+                    }
+            snapshot = default;
+            return false;
+        }
+
+        public EcsBatch? Blocks { get; private set; }
+        public LuaFunction Batch() => new((next, _) =>
+        {
+            var cursor = Cursor;
+            var batch = Blocks ??= cursor.Batch();
+            if (batch.Next() is not { } fields) return new(next.Return());
+            var columns = new LuaValue[query!.Columns.Length];
+            for (int i = 0; i < columns.Length; i++) columns[i] = new LuaTable();
+            var readers = new Func<double[]>[fields.Length];
+            for (int i = 0; i < fields.Length; i++)
+            {
+                var field = fields[i];
+                int count = field.Values.Length;
+                var array = new LuaTable(count, 0);
+                for (int j = 0; j < count; j++) array[j + 1] = field.Values[j];
+                columns[field.Column].Read<LuaTable>()[field.Name] = array;
+                readers[i] = () =>
+                {
+                    if (array.Count() != count) throw new InvalidDataException("Invalid batch length.");
+                    var values = new double[count];
+                    for (int j = 0; j < count; j++) values[j] = array[j + 1].Read<double>();
+                    return values;
+                };
+            }
+            batch.Stage(readers);
+            return new(next.Return(columns));
+        });
 
         public LuaFunction Iterator() => new((next, _) =>
         {
@@ -100,10 +161,12 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
 
         private LuaTable Proxy(int column, string prefix = "")
         {
-            if (!_views.TryGetValue((column, prefix), out var view))
+            View? view;
+            if (prefix.Length == 0) view = _roots[column] ??= CreateView(column, prefix);
+            else if (!(_nested ??= new()).TryGetValue((column, prefix), out view))
             {
                 view = CreateView(column, prefix);
-                _views.Add((column, prefix), view);
+                _nested.Add((column, prefix), view);
             }
             if (view.Step == _step) return view.Current!;
             view.Step = _step;
@@ -140,6 +203,6 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
             return view;
         }
 
-        public void Close() => _cursor = null;
+        public void Close() { _cursor = null; Blocks = null; }
     }
 }
