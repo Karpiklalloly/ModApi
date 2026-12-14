@@ -44,9 +44,8 @@ internal sealed class KarpikFields(Func<FieldValue, bool> isLive)
             throw new InvalidDataException($"Expired {type.Kind} reference.");
     }
 
-    public FieldValue Read(PreparedComponentHandle handle, IComponentDataView view, int i)
+    public FieldValue Read(FieldType type, IComponentDataView view, int i)
     {
-        var type = Type(handle, handle.Fields.Span[i].Name);
         var result = type.Kind switch
         {
             FieldKind.Bool => FieldValue.FromBool(view.Read<bool>(i)),
@@ -67,9 +66,8 @@ internal sealed class KarpikFields(Func<FieldValue, bool> isLive)
         return result;
     }
 
-    public void Write(PreparedComponentHandle handle, IComponentDataView view, int i, FieldValue value)
+    public void Write(FieldType type, IComponentDataView view, int i, FieldValue value)
     {
-        var type = Type(handle, handle.Fields.Span[i].Name);
         Validate(type, value);
         switch (type.Kind)
         {

@@ -2,6 +2,21 @@
 
 Берём [Lua-CSharp](https://github.com/nuskey8/Lua-CSharp) и [Jint](https://github.com/sebastienros/jint) в отдельных сборках. Оба управляемые, без поставки Lua/V8 по платформам. Core не зависит от них. Выбор относится к первому прототипу, не к гарантированному бюджету кадра.
 
+## Опциональный V8 (Linux x64)
+
+[ModApi.V8](<ModApi.V8/ModApi.V8.csproj>) — отдельная сборка ClearScript 7.5.1.1. Хост передаёт `new ModApi.V8.V8Backend()` вместо `new ModApi.JavaScript.JavaScriptBackend()` в `ModSession.PrepareAsync`. Оба обслуживают `language: "javascript"`, поэтому в одной сессии выбрать один. Моды не меняются: используется [общий JS API](<ModApi.JavaScript/JsBootstrap.cs>). Оба варианта рассчитаны на доверенные моды, не на изоляцию чужого кода.
+
+В тестах `UseV8` выбирает V8 вместо Jint. Из корня:
+
+```sh
+dotnet test ModApi.Tests -c Release -p:UseV8=true
+dotnet run --project ModApi.Karpik.Tests -c Release -p:UseV8=true
+dotnet ModApi.Karpik.Tests/bin/Release/net10.0/ModApi.Karpik.Tests.dll --v8-memory
+DOTNET_TieredCompilation=0 dotnet ModApi.Karpik.Tests/bin/Release/net10.0/ModApi.Karpik.Tests.dll --bench
+```
+
+Для сравнения собрать заново без `UseV8` и повторить `--bench`. Замер памяти суммирует показатели отдельных V8-изолятов после загрузки тестового мода, без выполнения систем. RSS относится ко всему процессу и не равен размеру куч V8.
+
 ## Проба границы VM ↔ C#
 
 [Исходник](<probes/RuntimeProbe.cs>) — отдельное приложение .NET 10 для Linux x64; зависимости не добавляются в решение. Запуск из корня:

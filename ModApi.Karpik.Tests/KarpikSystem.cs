@@ -113,7 +113,10 @@ internal sealed class KarpikSystem : ISystemUpdate, IEcsCall
         var snapshot = handle.NewSnapshot();
         if (handle.Fields.Length != fields.Count) throw new InvalidDataException(handle.ComponentId);
         for (int i = 0; i < handle.Fields.Length; i++)
-            _fields.Write(handle, snapshot, i, fields[handle.Fields.Span[i].Name]);
+        {
+            var name = handle.Fields.Span[i].Name;
+            _fields.Write(_fields.Type(handle, name), snapshot, i, fields[name]);
+        }
         return snapshot;
     }
 
@@ -136,24 +139,62 @@ internal sealed class KarpikSystem : ISystemUpdate, IEcsCall
             entity = _entity;
             return _valid;
         }
-        private int Slot(int column, string field)
+        private sealed record Binding(string Name, FieldType Type, int Index, ComponentFieldDescriptor? Field);
+        private readonly Binding[] _last = new Binding[columns.Length];
+        private readonly Dictionary<(int, string), Binding> _bindings = new();
+
+        private Binding Bind(int column, string field)
+        {
+            ref var last = ref _last[column];
+            if (last?.Name == field) return last;
+            if (_bindings.TryGetValue((column, field), out var cached)) return last = cached;
+            var handle = columns[column];
+            var type = owner._fields.Type(handle, field);
+            int index = -1;
+            if (type.Kind != FieldKind.Struct)
+            {
+                var fields = handle.Fields.Span;
+                for (int i = 0; i < fields.Length; i++)
+                    if (fields[i].Name == field) { index = i; break; }
+                if (index < 0) throw new InvalidDataException($"Unknown field {handle.ComponentId}.{field}");
+            }
+            last = new Binding(field, type, index, index < 0 ? null : handle.Fields.Span[index]);
+            _bindings.Add((column, field), last);
+            return last;
+        }
+
+        public FieldType Type(int column, string field) => Bind(column, field).Type;
+        private Binding Scalar(int column, string field)
         {
             if (!_valid) throw new InvalidOperationException("Expired row.");
-            var fields = columns[column].Fields.Span;
-            for (int i = 0; i < fields.Length; i++) if (fields[i].Name == field) return i;
-            throw new InvalidDataException($"Unknown field {columns[column].ComponentId}.{field}");
+            var binding = Bind(column, field);
+            if (binding.Index < 0) throw new InvalidDataException("Expected a scalar field.");
+            return binding;
         }
-        public FieldType Type(int column, string field) => owner._fields.Type(columns[column], field);
         public FieldValue Read(int column, string field)
         {
-            int index = Slot(column, field);
-            return owner._fields.Read(columns[column], columns[column].Get(_entity), index);
+            var b = Scalar(column, field);
+            // Query membership is fixed until command playback. Bound fields retain scope and write guards.
+            return b.Type.Kind switch
+            {
+                FieldKind.F32 => FieldValue.FromNumber(b.Field!.F32.Read(_entity)),
+                FieldKind.F64 => FieldValue.FromNumber(b.Field!.F64.Read(_entity)),
+                FieldKind.I32 when b.Type.Id == null => FieldValue.FromNumber(b.Field!.I32.Read(_entity)),
+                _ => owner._fields.Read(b.Type, columns[column].Get(_entity), b.Index)
+            };
         }
         public void Write(int column, string field, FieldValue value)
         {
-            int index = Slot(column, field);
-            owner._fields.Write(columns[column], columns[column].Get(_entity), index, value);
+            var b = Scalar(column, field);
+            switch (b.Type.Kind)
+            {
+                case FieldKind.F32: b.Type.Validate(value); b.Field!.F32.Write(_entity, (float)value.Number); break;
+                case FieldKind.F64: b.Field!.F64.Write(_entity, value.Number); break;
+                case FieldKind.I32: b.Type.Validate(value); b.Field!.I32.Write(_entity, (int)value.Number); break;
+                default: owner._fields.Write(b.Type, columns[column].Get(_entity), b.Index, value); break;
+            }
         }
+
         private PreparedComponentHandle Target(int entity, string component)
         {
             if (!_valid || eventOnly || entity != _entity) throw new InvalidOperationException("Wrong entity.");

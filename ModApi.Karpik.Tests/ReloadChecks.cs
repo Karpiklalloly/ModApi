@@ -197,8 +197,15 @@ internal sealed class ReloadChecks : IDisposable
         sim.Update();
         Change(independent, observe.Replace("s.sum = ++temporary;", "state.saved = e;"));
         sim.Update();
-        Reject(independent, observe, "prototype");
-        Console.WriteLine("Parallel: simultaneous Lua/JS queries, worker migration, conflicts, structural exclusion and tick barrier passed.");
+        Reject(independent, observe, "Opaque entity handle");
+        using var jsPair = new Barrier(2);
+        sim._onQuery = other._onQuery = id =>
+        {
+            if (id == "watch:Observe" && !jsPair.SignalAndWait(timeout)) throw new TimeoutException("Independent JS VMs did not overlap");
+        };
+        Parallel.Invoke(sim.Update, () => other.Tick(3, 94, 3, 0));
+        if (jsPair.CurrentPhaseNumber != 1) throw new Exception("Expected two simultaneous JS queries");
+        Console.WriteLine("Parallel: Lua/JS and JS/JS overlap, worker migration, conflicts, structural exclusion and tick barrier passed.");
     }
 
     public void Dispose()

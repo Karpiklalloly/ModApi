@@ -84,6 +84,26 @@ internal static class MixedChecks
             catch (InvalidDataException ex) when (ex.Message.Contains(reason)) { }
         }
         session.Execute("fx:Show", 3);
+        using var snapshot = await backends[1].PrepareAsync("test", ExecutionSide.Client, [new ScriptSource("state.js", """
+            const state = mod.state({ ticks: 0 });
+            let calls = 0;
+            function trap() { calls++; throw Error('Snapshot executed user code'); }
+            ecs.system('Save', { phase:'FixedUpdate', execute(ctx) {
+                if (calls) throw Error('Snapshot executed user code');
+                state.ticks++;
+                if (ctx.dt === 1) state.bad = new Proxy({}, { ownKeys: trap });
+                else if (ctx.dt === 2) state.bad = {get value() { trap(); }};
+                else delete state.bad;
+            }});
+            """)], default);
+        foreach (int dt in new[] { 1, 2 })
+        {
+            snapshot.Execute("Save", dt);
+            try { snapshot.CaptureState(); throw new Exception("Unsafe state accepted"); }
+            catch (InvalidDataException) { }
+        }
+        snapshot.Execute("Save", 3);
+        if (snapshot.CaptureState().Fields["ticks"].Scalar.Number != 3) throw new Exception("State lost after rejection");
         Console.WriteLine("Mixed checks: imports, state, nested schemas, strict conversions and binding failures passed.");
     }
 }

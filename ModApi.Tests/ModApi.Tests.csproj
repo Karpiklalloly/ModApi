@@ -5,6 +5,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup Condition="'$(UseV8)' == 'true' and '$(ServerOnly)' != 'true'">
+    <ProjectReference Include="../ModApi.V8/ModApi.V8.csproj" />
+    <Using Include="ModApi.V8.V8Backend" Alias="JavaScriptBackend" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../ModApi.Core/ModApi.Core.csproj" />
     <ProjectReference Include="../ModApi.SourceGenerator/ModApi.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

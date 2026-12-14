@@ -11,12 +11,13 @@ internal sealed class KarpikGraph : IDisposable
     public EcsUpdateSystemDescriptor[] Descriptors { get; }
 
     public KarpikGraph(ModSession session, FrozenDictionary<string, ScriptSystem> revision,
-        ComponentQueryPreparer root, KarpikFields fields, double dt, Action<string>? onQuery = null)
+        ComponentQueryPreparer root, KarpikFields fields, double dt, Action<string>? onQuery = null,
+        IEnumerable<string>? selected = null)
     {
         try
         {
             var systems = new List<KarpikSystem>();
-            var ids = revision.Keys.Where(id => revision[id].Phase == "FixedUpdate").OrderDescending(StringComparer.Ordinal);
+            var ids = (selected ?? revision.Keys).Where(id => revision[id].Phase == "FixedUpdate").OrderDescending(StringComparer.Ordinal);
             foreach (var group in ids.GroupBy(id => id[..id.IndexOf(':')]))
             {
                 var domain = root.CreateRevision();

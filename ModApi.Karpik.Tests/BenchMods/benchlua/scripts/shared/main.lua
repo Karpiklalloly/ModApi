@@ -7,3 +7,13 @@ ecs.system('Damage', {
         end
     end
 })
+
+ecs.system('Consume', {
+    phase = 'FixedUpdate',
+    queries = { targets = { write = { 'game:Fuel' } } },
+    execute = function(ctx)
+        for _, fuel in ctx:query('targets') do
+            fuel.value = fuel.value - 1
+        end
+    end
+})

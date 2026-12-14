@@ -4,10 +4,18 @@ using Karpik.Engine.Shared.Modding.Bindings;
 using ModApi.Core;
 using ModApi.Core.Services;
 using ModApi.Lua;
+#if !SERVER_ONLY
+using ModApi.JavaScript;
+#endif
 using Provider = Karpik.Generated.Bindings_ModApi_002EKarpik_002ETests.GeneratedClrComponentBindingProvider;
 
 #if !SERVER_ONLY
 if (args is ["--bench"]) { Benchmark.Run(); return; }
+if (args is ["--bench-tick"]) { Benchmark.Run(fullTick: true); return; }
+if (args is ["--bench-tick", ..]) throw new ArgumentException("--bench-tick takes no arguments.");
+#if USE_V8
+if (args is ["--v8-memory"]) { Benchmark.Memory(); return; }
+#endif
 #endif
 var catalog = ModCatalog.Discover(Path.Combine(AppContext.BaseDirectory, "Mods"));
 #if SERVER_ONLY
@@ -27,7 +35,7 @@ if (args is ["--export-sdk", var directory])
 }
 // Keep the console host on the thread that owns the two services.
 using var session = ModSession.PrepareAsync(catalog, ExecutionSide.Client, ["fire.fx"],
-    [new LuaBackend(), new ModApi.JavaScript.JavaScriptBackend()], (mod, _) => mod.MetaData.Id == "fire.media",
+    [new LuaBackend(), new JavaScriptBackend()], (mod, _) => mod.MetaData.Id == "fire.media",
     services: services, assetKind: media.Kind).AsTask().GetAwaiter().GetResult();
 #endif
 var world = new EcsDefaultWorld();

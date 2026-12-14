@@ -12,8 +12,8 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
 
     public void Bind(LuaTable context)
     {
-        context["query"] = new LuaFunction((ctx, _) => new(ctx.Return(Open(ctx.GetArgument<string>(1), false))));
-        context["events"] = new LuaFunction((ctx, _) => new(ctx.Return(Open(ctx.GetArgument<string>(1), true))));
+        context["query"] = new LuaFunction((ctx, _) => new(ctx.Return(Open(ctx.GetArgument<string>(1), false).Iterator())));
+        context["events"] = new LuaFunction((ctx, _) => new(ctx.Return(Open(ctx.GetArgument<string>(1), true).Iterator())));
         context["commands"] = new LuaTable
         {
             ["remove"] = new LuaFunction((ctx, _) =>
@@ -40,7 +40,7 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
         };
     }
 
-    private LuaFunction Open(string name, bool events)
+    private Row Open(string name, bool events)
     {
         if (_rows.ContainsKey((name, events))) throw new InvalidOperationException($"Repeated iterator '{name}'.");
         var query = events ? null : system.Queries.FirstOrDefault(q => q.Name == name);
@@ -48,7 +48,7 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
             throw new InvalidOperationException($"Undeclared iterator '{name}'.");
         var row = new Row(events ? Active.Events(name) : Active.Open(name), query, types, !system.Services.IsEmpty);
         _rows.Add((name, events), row);
-        return row.Iterator();
+        return row;
     }
 
     private Row Target(LuaTable entity, string component)
@@ -76,42 +76,68 @@ internal sealed class LuaCursor(ScriptSystem system, IEcsCall call, LuaTypes typ
         public LuaTable? Entity { get; private set; }
         public IEcsCursor Cursor => _cursor ?? throw new InvalidOperationException("Expired row.");
 
+        private readonly LuaValue[] _values = new LuaValue[(query?.Columns.Length ?? 0) + 1];
+        private readonly Dictionary<(int, string), View> _views = new();
+
         public LuaFunction Iterator() => new((next, _) =>
         {
             _step++;
             Entity = null;
             if (!Cursor.Next(out _id)) return new(next.Return());
-            if (query == null) return new(next.Return(Proxy(0, _step)));
-            var values = new LuaValue[query.Columns.Length + 1];
-            Entity = new LuaTable { Metatable = _entityMeta };
-            values[0] = Entity;
-            for (int i = 0; i < query.Columns.Length; i++) values[i + 1] = Proxy(i, _step);
-            return new(next.Return(values));
+            if (query == null) return new(next.Return(Proxy(0)));
+            Entity = new LuaTable(0, 0) { Metatable = _entityMeta };
+            _values[0] = Entity;
+            for (int i = 0; i < query.Columns.Length; i++) _values[i + 1] = Proxy(i);
+            return new(next.Return(_values));
         });
 
-        // ponytail: immutable per-row proxies preserve stale-reference checks; benchmark before replacing with userdata.
-        private LuaTable Proxy(int column, int step, string prefix = "")
+        private sealed class View
         {
-            IEcsCursor Current() => step == _step ? Cursor : throw new InvalidOperationException("Expired row.");
-            LuaValue Get(string name)
+            public readonly LuaTable Meta = new();
+            public LuaTable? Current;
+            public int Step;
+        }
+
+        private LuaTable Proxy(int column, string prefix = "")
+        {
+            if (!_views.TryGetValue((column, prefix), out var view))
             {
-                var current = Current();
-                var path = prefix + name;
-                return current.Type(column, path).Kind == FieldKind.Struct
-                    ? Proxy(column, step, path + ".") : types.Wrap(current.Read(column, path));
+                view = CreateView(column, prefix);
+                _views.Add((column, prefix), view);
             }
-            var proxy = new LuaTable { Metatable = new LuaTable
-            {
-                ["__index"] = new LuaFunction((ctx, _) => new(ctx.Return(Get(LuaTypes.FieldName(ctx.GetArgument(1)))))),
-                ["__newindex"] = new LuaFunction((ctx, _) =>
-                {
-                    if (query == null || query.Columns[column].ReadOnly) throw new InvalidOperationException("Readonly column.");
-                    Current().Write(column, prefix + LuaTypes.FieldName(ctx.GetArgument(1)), types.Unwrap(ctx.GetArgument(2)));
-                    return new(ctx.Return());
-                })
-            }};
-            if (exposeViews) types.Proxies.Add(proxy, Get);
+            if (view.Step == _step) return view.Current!;
+            view.Step = _step;
+            var proxy = view.Current = new LuaTable(0, 0) { Metatable = view.Meta };
+            if (exposeViews) Expose(view, proxy, column, prefix);
             return proxy;
+        }
+
+        private void Expose(View view, LuaTable proxy, int column, string prefix) =>
+            types.Proxies.Add(proxy, name => Get(view, proxy, column, prefix + name));
+
+        private IEcsCursor Current(View view, LuaTable proxy) => view.Step == _step && ReferenceEquals(view.Current, proxy)
+            ? Cursor : throw new InvalidOperationException("Expired row.");
+
+        private LuaValue Get(View view, LuaTable proxy, int column, string path)
+        {
+            var current = Current(view, proxy);
+            return current.Type(column, path).Kind == FieldKind.Struct
+                ? Proxy(column, path + ".") : types.Wrap(current.Read(column, path));
+        }
+
+        private View CreateView(int column, string prefix)
+        {
+            var view = new View();
+            view.Meta["__metatable"] = false;
+            view.Meta["__index"] = new LuaFunction((ctx, _) => new(ctx.Return(Get(view,
+                ctx.GetArgument<LuaTable>(0), column, prefix + LuaTypes.FieldName(ctx.GetArgument(1))))));
+            view.Meta["__newindex"] = new LuaFunction((ctx, _) =>
+            {
+                if (query == null || query.Columns[column].ReadOnly) throw new InvalidOperationException("Readonly column.");
+                Current(view, ctx.GetArgument<LuaTable>(0)).Write(column, prefix + LuaTypes.FieldName(ctx.GetArgument(1)), types.Unwrap(ctx.GetArgument(2)));
+                return new(ctx.Return());
+            });
+            return view;
         }
 
         public void Close() => _cursor = null;

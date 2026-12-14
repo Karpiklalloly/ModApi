@@ -8,6 +8,13 @@
     <KarpikRoot Condition="'$(KarpikRoot)' == ''">$(HOME)/git/Karpik.Engine</KarpikRoot>
     <EngineBin>$(KarpikRoot)/Modules/Shared/Modding/Modding.Core/bin/Release/net10.0</EngineBin>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(UseV8)' == 'true' and '$(ServerOnly)' != 'true'">
+    <DefineConstants>$(DefineConstants);USE_V8</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UseV8)' == 'true' and '$(ServerOnly)' != 'true'">
+    <ProjectReference Include="../ModApi.V8/ModApi.V8.csproj" />
+    <Using Include="ModApi.V8.V8Backend" Alias="JavaScriptBackend" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../ModApi.Lua/ModApi.Lua.csproj" />
     <ProjectReference Condition="'$(ServerOnly)' != 'true'" Include="../ModApi.JavaScript/ModApi.JavaScript.csproj" />
