@@ -59,6 +59,19 @@ internal static class LuaChecks
         client.Execute("counter:client", 0.25);
         using var original = await ModSession.PrepareAsync(catalog, ExecutionSide.Client, ["counter"], [new LuaBackend()]);
         original.Execute("counter:Tick", 2);
+        var saved = original.CaptureState();
+        using (var restored = await ModSession.PrepareAsync(catalog, ExecutionSide.Client, ["counter"], [new LuaBackend()], initialState: saved))
+        {
+            restored.Execute("counter:client", 2);
+            restored.Execute("counter:Tick", 3);
+            restored.Execute("counter:client", 5);
+        }
+        try
+        {
+            using var invalid = await ModSession.PrepareAsync(catalog, ExecutionSide.Client, [], [new LuaBackend()], initialState: saved);
+            throw new Exception("Unexpected saved VM accepted");
+        }
+        catch (InvalidDataException) { }
         using (var candidate = await original.PrepareReplacementAsync())
         {
             candidate.Execute("counter:Tick", 1);

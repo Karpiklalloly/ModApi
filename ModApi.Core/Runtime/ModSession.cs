@@ -31,12 +31,24 @@ public sealed partial class ModSession : IDisposable
         IEnumerable<string> roots, IEnumerable<IScriptLoader> loaders,
         Func<ModDefinition, ExecutionSide, bool>? contentAvailable = null,
         IReadOnlySet<string>? disabled = null, CancellationToken cancellationToken = default,
-        IEnumerable<ScriptService>? services = null, Func<string, string?>? assetKind = null)
+        IEnumerable<ScriptService>? services = null, Func<string, string?>? assetKind = null,
+        IReadOnlyDictionary<string, ServiceValue>? initialState = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var backends = loaders.ToDictionary(l => l.Language, StringComparer.Ordinal);
         var selection = catalog.Resolve(side, roots, contentAvailable, disabled);
-        return await LoadAsync(side, selection, backends, services, assetKind, null, cancellationToken);
+        return await LoadAsync(side, selection, backends, services, assetKind, null, cancellationToken, initialState);
+    }
+
+    public IReadOnlyDictionary<string, ServiceValue> CaptureState()
+    {
+        _barrier.EnterWriteLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _instances.ToDictionary(p => p.Key, p => p.Value.CaptureState(), StringComparer.Ordinal);
+        }
+        finally { _barrier.ExitWriteLock(); }
     }
 
     // The host pauses ticks until it either swaps sessions or discards the candidate.
@@ -60,7 +72,8 @@ public sealed partial class ModSession : IDisposable
 
     private static async ValueTask<ModSession> LoadAsync(ExecutionSide side, IReadOnlyList<ResolvedMod> selection,
         Dictionary<string, IScriptLoader> backends, IEnumerable<ScriptService>? services, Func<string, string?>? assetKind,
-        Dictionary<string, (ServiceValue State, ScriptComponent[] Components)>? snapshot, CancellationToken cancellationToken)
+        Dictionary<string, (ServiceValue State, ScriptComponent[] Components)>? snapshot, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, ServiceValue>? initialState = null)
     {
         var scripts = new List<(string Id, IScriptLoader Loader, ImmutableArray<ScriptSource> Entries)>();
         foreach (var resolved in selection)
@@ -81,18 +94,20 @@ public sealed partial class ModSession : IDisposable
             scripts.Add((meta.Id, loader, entries.ToImmutable()));
         }
 
+        if (initialState != null && !scripts.Select(s => s.Id).ToHashSet(StringComparer.Ordinal).SetEquals(initialState.Keys))
+            throw new InvalidDataException("Saved state does not match the selected script set.");
         var session = new ModSession(side, selection, backends, services, assetKind);
         try
         {
             foreach (var (id, loader, entries) in scripts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var runtime = snapshot == null
+                var runtime = snapshot == null && initialState == null
                     ? await loader.PrepareAsync(id, side, entries, cancellationToken)
-                    : await loader.PrepareAsync(id, side, entries, cancellationToken, snapshot[id].State);
+                    : await loader.PrepareAsync(id, side, entries, cancellationToken, snapshot != null ? snapshot[id].State : initialState![id]);
                 session._instances.Add(id, runtime);
-                if (snapshot == null) continue;
-                if (!SameSchemas(snapshot[id].Components, runtime.Components))
+                if (snapshot == null && initialState == null) continue;
+                if (snapshot != null && !SameSchemas(snapshot[id].Components, runtime.Components))
                     throw new InvalidDataException($"{id}: component or event schema changed.");
                 runtime.CaptureState();
             }
