@@ -35,8 +35,34 @@ public sealed partial class ModSession : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var backends = loaders.ToDictionary(l => l.Language, StringComparer.Ordinal);
-        var scripts = new List<(string Id, IScriptLoader Loader, ImmutableArray<ScriptSource> Entries)>();
         var selection = catalog.Resolve(side, roots, contentAvailable, disabled);
+        return await LoadAsync(side, selection, backends, services, assetKind, null, cancellationToken);
+    }
+
+    // The host pauses ticks until it either swaps sessions or discards the candidate.
+    // Code reload keeps the resolved package set, entry points and component layouts.
+    public ValueTask<ModSession> PrepareReplacementAsync(CancellationToken cancellationToken = default)
+    {
+        var snapshot = new Dictionary<string, (ServiceValue State, ScriptComponent[] Components)>();
+        _barrier.EnterWriteLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            foreach (var (id, runtime) in _instances)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                snapshot.Add(id, (runtime.CaptureState(), runtime.Components.ToArray()));
+            }
+        }
+        finally { _barrier.ExitWriteLock(); }
+        return LoadAsync(_side, _selection, _backends, _services.Values, _assetKind, snapshot, cancellationToken);
+    }
+
+    private static async ValueTask<ModSession> LoadAsync(ExecutionSide side, IReadOnlyList<ResolvedMod> selection,
+        Dictionary<string, IScriptLoader> backends, IEnumerable<ScriptService>? services, Func<string, string?>? assetKind,
+        Dictionary<string, (ServiceValue State, ScriptComponent[] Components)>? snapshot, CancellationToken cancellationToken)
+    {
+        var scripts = new List<(string Id, IScriptLoader Loader, ImmutableArray<ScriptSource> Entries)>();
         foreach (var resolved in selection)
         {
             var mod = resolved.Definition;
@@ -44,6 +70,7 @@ public sealed partial class ModSession : IDisposable
             if (meta.EntryPoints?.For(side).Any() != true) continue;
             if (!backends.TryGetValue(meta.Language!, out var loader))
                 throw new InvalidDataException($"{side}: {meta.Id}: missing backend for {meta.Language}.");
+            if (snapshot != null) mod.CheckEntries(side);
             var entries = ImmutableArray.CreateBuilder<ScriptSource>();
             foreach (var path in meta.EntryPoints.For(side))
             {
@@ -60,8 +87,14 @@ public sealed partial class ModSession : IDisposable
             foreach (var (id, loader, entries) in scripts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var runtime = await loader.PrepareAsync(id, side, entries, cancellationToken);
+                var runtime = snapshot == null
+                    ? await loader.PrepareAsync(id, side, entries, cancellationToken)
+                    : await loader.PrepareAsync(id, side, entries, cancellationToken, snapshot[id].State);
                 session._instances.Add(id, runtime);
+                if (snapshot == null) continue;
+                if (!SameSchemas(snapshot[id].Components, runtime.Components))
+                    throw new InvalidDataException($"{id}: component or event schema changed.");
+                runtime.CaptureState();
             }
             session.Systems = session.ValidateBindings(session._instances);
             cancellationToken.ThrowIfCancellationRequested();

@@ -57,7 +57,15 @@ internal static class LuaChecks
         try { loader.Prepared[2].Execute("Tick", 1); throw new Exception("Failed session retained its VM"); }
         catch (ObjectDisposedException) { }
         client.Execute("counter:client", 0.25);
-        Console.WriteLine("Lua: isolated sessions, shared/side execution, content-only and rejected preparation passed.");
+        using var original = await ModSession.PrepareAsync(catalog, ExecutionSide.Client, ["counter"], [new LuaBackend()]);
+        original.Execute("counter:Tick", 2);
+        using (var candidate = await original.PrepareReplacementAsync())
+        {
+            candidate.Execute("counter:Tick", 1);
+            candidate.Execute("counter:client", 3);
+        }
+        original.Execute("counter:client", 2);
+        Console.WriteLine("Lua: isolated sessions, candidate state, shared/side execution, content-only and rejected preparation passed.");
     }
 
     private sealed class TrackingLoader : IScriptLoader
