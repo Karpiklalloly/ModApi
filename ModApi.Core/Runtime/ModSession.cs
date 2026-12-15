@@ -8,6 +8,7 @@ namespace ModApi.Core;
 public sealed partial class ModSession : IDisposable
 {
     private Dictionary<string, IScriptRuntime> _instances = new();
+    private Dictionary<string, ImmutableArray<ScriptSource>> _sources = new(StringComparer.Ordinal);
     private readonly ReaderWriterLockSlim _barrier = new();
     private readonly ExecutionSide _side;
     private readonly IReadOnlyList<ResolvedMod> _selection;
@@ -51,6 +52,23 @@ public sealed partial class ModSession : IDisposable
         finally { _barrier.ExitWriteLock(); }
     }
 
+    // A save restores state, not pending code edits. Use only the last accepted entry snapshots.
+    public ValueTask<ModSession> PrepareRestoreAsync(IReadOnlyDictionary<string, ServiceValue> state,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        Dictionary<string, ImmutableArray<ScriptSource>> sources;
+        _barrier.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            sources = _sources;
+        }
+        finally { _barrier.ExitReadLock(); }
+        return LoadAsync(_side, _selection, _backends, _services.Values, _assetKind, null,
+            cancellationToken, state, sources);
+    }
+
     // The host pauses ticks until it either swaps sessions or discards the candidate.
     // Code reload keeps the resolved package set, entry points and component layouts.
     public ValueTask<ModSession> PrepareReplacementAsync(CancellationToken cancellationToken = default)
@@ -73,7 +91,8 @@ public sealed partial class ModSession : IDisposable
     private static async ValueTask<ModSession> LoadAsync(ExecutionSide side, IReadOnlyList<ResolvedMod> selection,
         Dictionary<string, IScriptLoader> backends, IEnumerable<ScriptService>? services, Func<string, string?>? assetKind,
         Dictionary<string, (ServiceValue State, ScriptComponent[] Components)>? snapshot, CancellationToken cancellationToken,
-        IReadOnlyDictionary<string, ServiceValue>? initialState = null)
+        IReadOnlyDictionary<string, ServiceValue>? initialState = null,
+        Dictionary<string, ImmutableArray<ScriptSource>>? acceptedSources = null)
     {
         var scripts = new List<(string Id, IScriptLoader Loader, ImmutableArray<ScriptSource> Entries)>();
         foreach (var resolved in selection)
@@ -83,6 +102,11 @@ public sealed partial class ModSession : IDisposable
             if (meta.EntryPoints?.For(side).Any() != true) continue;
             if (!backends.TryGetValue(meta.Language!, out var loader))
                 throw new InvalidDataException($"{side}: {meta.Id}: missing backend for {meta.Language}.");
+            if (acceptedSources != null)
+            {
+                scripts.Add((meta.Id, loader, acceptedSources[meta.Id]));
+                continue;
+            }
             if (snapshot != null) mod.CheckEntries(side);
             var entries = ImmutableArray.CreateBuilder<ScriptSource>();
             foreach (var path in meta.EntryPoints.For(side))
@@ -106,6 +130,7 @@ public sealed partial class ModSession : IDisposable
                     ? await loader.PrepareAsync(id, side, entries, cancellationToken)
                     : await loader.PrepareAsync(id, side, entries, cancellationToken, snapshot != null ? snapshot[id].State : initialState![id]);
                 session._instances.Add(id, runtime);
+                session._sources.Add(id, entries);
                 if (snapshot == null && initialState == null) continue;
                 if (snapshot != null && !SameSchemas(snapshot[id].Components, runtime.Components))
                     throw new InvalidDataException($"{id}: component or event schema changed.");

@@ -77,6 +77,9 @@ internal static class LuaChecks
             candidate.Execute("counter:Tick", 1);
             candidate.Execute("counter:client", 3);
         }
+        Write("counter/scripts/shared/main.lua", "broken(");
+        using var live = await original.PrepareRestoreAsync(saved);
+        live.Execute("counter:client", 2);
         original.Execute("counter:client", 2);
         Console.WriteLine("Lua: isolated sessions, candidate state, shared/side execution, content-only and rejected preparation passed.");
     }

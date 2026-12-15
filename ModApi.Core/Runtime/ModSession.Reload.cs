@@ -23,6 +23,7 @@ public sealed partial class ModSession
                 cancellationToken.ThrowIfCancellationRequested();
                 if (changes.Count == 0) return null;
                 var next = new Dictionary<string, IScriptRuntime>(_instances);
+                var nextSources = new Dictionary<string, ImmutableArray<ScriptSource>>(_sources, StringComparer.Ordinal);
                 var retired = new List<IDisposable>();
                 foreach (var resolved in _selection)
                 {
@@ -40,6 +41,7 @@ public sealed partial class ModSession
                         throw new InvalidDataException($"{meta.Id}: component or event schema changed.");
                     runtime.CaptureState(); // Reject non-transferable data introduced by the new initializer.
                     next[meta.Id] = runtime;
+                    nextSources[meta.Id] = sources;
                     retired.Add(old);
                 }
                 if (created.Count != changes.Count) throw new InvalidDataException("Reload contains an unselected mod.");
@@ -53,6 +55,7 @@ public sealed partial class ModSession
                 }
                 retired.Add(graph);
                 cancellationToken.ThrowIfCancellationRequested();
+                _sources = nextSources;
                 _instances = next;
                 Systems = systems;
                 graph = prepared;
