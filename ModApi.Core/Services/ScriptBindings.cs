@@ -65,7 +65,7 @@ public sealed class BoundMethod
     public ServiceType Result => _method.Result;
     public ServiceValue Invoke(ReadOnlySpan<ServiceValue> args)
     {
-        if (Environment.CurrentManagedThreadId != _service.ThreadId) throw new InvalidOperationException($"Wrong thread for {Service}.{Name}.");
+        if (_service.ThreadId is int owner && Environment.CurrentManagedThreadId != owner) throw new InvalidOperationException($"Wrong thread for {Service}.{Name}.");
         if (args.Length > Parameters.Length || args.Length < Parameters.Length && !Parameters[args.Length].Optional)
             throw new InvalidDataException($"{Service}.{Name}: invalid argument count.");
         var call = new ServiceCall(args, _assets, _service.IsAlive);

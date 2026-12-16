@@ -80,6 +80,12 @@ internal sealed class ServiceChecks : IDemo
                 catch (Exception ex) when (ex.ToString().Contains(dt == 0 ? "array" : "Element")) { }
             }
             if (impl._calls != 3) throw new Exception("Service received invalid data");
+            var worker = new ServiceChecks();
+            using var portable = ModSession.PrepareAsync(ModCatalog.Discover(dir), ExecutionSide.Client, ["demo"], [backend],
+                services: [ModBindings.Bind(worker) with { ThreadId = null }]).AsTask().GetAwaiter().GetResult();
+            Task.Factory.StartNew(() => portable.Execute("demo:Test", 2), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
+            if (worker._calls != 3) throw new Exception("Thread-safe service did not run on the simulation worker");
             var hints = ServiceHints.Export([service], ExecutionSide.Client);
             if (!hints.TypeScript.Contains("text?: string | null") || !hints.Lua.Contains("---@return string | nil")) throw new Exception("Missing SDK metadata");
         }

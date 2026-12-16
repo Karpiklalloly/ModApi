@@ -17,7 +17,8 @@ public sealed record ScriptService(string Name, ImmutableArray<ServiceMethod> Me
 {
     public ExecutionSide Side { get; init; } = ExecutionSide.Client;
     public string Phase { get; init; } = "Presentation";
-    public int ThreadId { get; init; } = Environment.CurrentManagedThreadId;
+    /// <summary>Defaults to the registering thread. Set null only for thread-safe callbacks and entity validators.</summary>
+    public int? ThreadId { get; init; } = Environment.CurrentManagedThreadId;
     public Func<EntityRef, bool>? IsAlive { get; init; }
 }
 public sealed record ServiceParameter(string Name, ServiceType Type, bool Optional = false);
