@@ -41,6 +41,18 @@ public sealed partial class ModSession : IDisposable
         return await LoadAsync(side, selection, backends, services, assetKind, null, cancellationToken, initialState);
     }
 
+    /// <summary>Entry points used by the current VM, in execution order. Never reads pending disk edits.</summary>
+    public ImmutableArray<ScriptSource> GetAcceptedSources(string modId)
+    {
+        _barrier.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _sources[modId];
+        }
+        finally { _barrier.ExitReadLock(); }
+    }
+
     public IReadOnlyDictionary<string, ServiceValue> CaptureState()
     {
         _barrier.EnterWriteLock();

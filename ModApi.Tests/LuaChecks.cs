@@ -78,6 +78,10 @@ internal static class LuaChecks
             candidate.Execute("counter:client", 3);
         }
         Write("counter/scripts/shared/main.lua", "broken(");
+        var sources = original.GetAcceptedSources("counter");
+        if (sources is not [{ Path: "scripts/shared/main.lua" }, { Path: "scripts/client/main.lua" }] ||
+            sources[0].Text != server.GetAcceptedSources("counter")[0].Text || sources[0].Text == "broken(")
+            throw new Exception("Accepted source snapshot changed after a disk edit");
         using var live = await original.PrepareRestoreAsync(saved);
         live.Execute("counter:client", 2);
         original.Execute("counter:client", 2);
