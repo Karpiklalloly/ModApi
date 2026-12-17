@@ -77,6 +77,14 @@ internal static class LuaChecks
             candidate.Execute("counter:Tick", 1);
             candidate.Execute("counter:client", 3);
         }
+        using (var oversized = File.OpenWrite(Path.Combine(root, "counter/scripts/shared/main.lua")))
+            oversized.SetLength(8 * 1024 * 1024); // Client entry pushes the package over budget.
+        try
+        {
+            using var invalid = await original.PrepareReplacementAsync();
+            throw new Exception("Oversized package accepted");
+        }
+        catch (InvalidDataException e) when (e.Message.Contains("size limit")) { }
         Write("counter/scripts/shared/main.lua", "broken(");
         var sources = original.GetAcceptedSources("counter");
         if (sources is not [{ Path: "scripts/shared/main.lua" }, { Path: "scripts/client/main.lua" }] ||

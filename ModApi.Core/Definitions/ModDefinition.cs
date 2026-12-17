@@ -104,8 +104,34 @@ public sealed record ModDefinition(string DirectoryPath, ModMetaData MetaData)
         foreach (var path in MetaData.EntryPoints.For(side)) CheckPath(DirectoryPath, path);
     }
 
+    private static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
+    internal const int MaxScriptBytes = 8 * 1024 * 1024;
+
+    public async ValueTask<ScriptSource> ReadEntryAsync(ExecutionSide side, string relative, CancellationToken cancellationToken = default)
+        => (await ReadEntryAsync(side, relative, MaxScriptBytes, cancellationToken)).Source;
+
+    internal async ValueTask<(ScriptSource Source, int Size)> ReadEntryAsync(ExecutionSide side, string relative,
+        int remaining, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!Enum.IsDefined(side) || MetaData.EntryPoints?.For(side).Contains(relative, StringComparer.Ordinal) != true)
+            throw new InvalidDataException($"Not a declared {side} entry point: {relative}.");
+        ValidateEntry(relative == MetaData.EntryPoints.Shared ? "shared" : side == ExecutionSide.Client ? "client" : "server", relative);
+        CheckPath(DirectoryPath, relative);
+        using var stream = File.OpenRead(Path.Combine(DirectoryPath, relative));
+        long length = stream.Length;
+        if (length > remaining) throw new InvalidDataException($"{MetaData.Id}: {relative} exceeds the script size limit.");
+        var data = new byte[(int)length];
+        await stream.ReadExactlyAsync(data, cancellationToken).ConfigureAwait(false);
+        if (stream.Length != length) throw new InvalidDataException($"Script changed while reading: {relative}.");
+        int offset = data.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0;
+        return (new ScriptSource(relative, Utf8.GetString(data, offset, data.Length - offset)), data.Length);
+    }
+
     private static void CheckPath(string root, string relative)
     {
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Linked mod directory: {root}.");
         if (!File.Exists(Path.Combine(root, relative))) throw new InvalidDataException($"Missing file: {relative}.");
         var path = root;
         foreach (var segment in relative.Split('/'))

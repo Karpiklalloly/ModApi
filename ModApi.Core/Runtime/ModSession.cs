@@ -1,6 +1,5 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
-using System.Text;
 using ModApi.Core.Services;
 
 namespace ModApi.Core;
@@ -106,6 +105,8 @@ public sealed partial class ModSession : IDisposable
         IReadOnlyDictionary<string, ServiceValue>? initialState = null,
         Dictionary<string, ImmutableArray<ScriptSource>>? acceptedSources = null)
     {
+        if (selection.Count > 256) throw new InvalidDataException("Mod selection exceeds 256 packages.");
+        int remaining = 64 * 1024 * 1024;
         var scripts = new List<(string Id, IScriptLoader Loader, ImmutableArray<ScriptSource> Entries)>();
         foreach (var resolved in selection)
         {
@@ -119,14 +120,19 @@ public sealed partial class ModSession : IDisposable
                 scripts.Add((meta.Id, loader, acceptedSources[meta.Id]));
                 continue;
             }
-            if (snapshot != null) mod.CheckEntries(side);
             var entries = ImmutableArray.CreateBuilder<ScriptSource>();
+            int package = ModDefinition.MaxScriptBytes;
             foreach (var path in meta.EntryPoints.For(side))
             {
-                var file = Path.Combine(mod.DirectoryPath, path);
-                var text = await File.ReadAllTextAsync(file, new UTF8Encoding(false, true), cancellationToken);
-                entries.Add(new ScriptSource(path, text));
+                var (entry, size) = await mod.ReadEntryAsync(side, path, Math.Min(remaining, package), cancellationToken);
+                remaining -= size;
+                package -= size;
+                entries.Add(entry);
             }
+            // Reject edits between observations before executing any top-level code.
+            foreach (var entry in entries)
+                if (entry != await mod.ReadEntryAsync(side, entry.Path, cancellationToken))
+                    throw new InvalidDataException($"{meta.Id}: {entry.Path} changed during capture.");
             scripts.Add((meta.Id, loader, entries.ToImmutable()));
         }
 
